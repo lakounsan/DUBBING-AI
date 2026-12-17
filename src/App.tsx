@@ -13,6 +13,7 @@ import {
   FileText,
   SlidersHorizontal,
   Languages,
+  MessageCircle,
 } from "lucide-react";
 import {
   DEFAULT_SETTINGS,
@@ -916,13 +917,14 @@ export default function App() {
       </main>
 
       <footer className="border-t border-slate-800/80 bg-[#0B0E14] px-6 py-4 text-center text-xs text-slate-400">
-        @ 2027 DeVelopMent bY KIMSAN(
+        @ 2027 DeVelopMent bY KIM(
         <a
           href="https://t.me/kim_san145"
           target="_blank"
           rel="noopener noreferrer"
-          className="text-blue-400 hover:text-blue-300 hover:underline transition-colors"
+          className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline transition-colors align-baseline"
         >
+          <MessageCircle className="w-3.5 h-3.5 inline shrink-0" />
           SAN
         </a>
         )
