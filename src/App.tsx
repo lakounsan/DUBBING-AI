@@ -13,6 +13,7 @@ import {
   FileText,
   SlidersHorizontal,
   Languages,
+  MessageCircle,
 } from "lucide-react";
 import {
   DEFAULT_SETTINGS,
@@ -959,6 +960,25 @@ export default function App() {
         onCuesLoaded={handleCuesLoadedFromBatch}
         onApplyLanguage={handleApplyBatchLanguage}
       />
+
+      {/* Floating Live Chat Button */}
+      <a
+        href="https://t.me/kim_san145"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Live Chat on Telegram"
+        title="Live Chat"
+        className="fixed bottom-5 right-5 z-40 group flex items-center gap-2 rounded-full bg-blue-600 hover:bg-blue-500 text-white px-4 py-3 shadow-lg shadow-blue-950/50 border border-blue-400/30 transition-all hover:scale-105 active:scale-95"
+      >
+        <span className="relative flex items-center justify-center">
+          <MessageCircle className="w-5 h-5" />
+          <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 border border-blue-600" />
+          </span>
+        </span>
+        <span className="text-xs font-semibold tracking-wide">Live Chat</span>
+      </a>
     </div>
   );
 }
