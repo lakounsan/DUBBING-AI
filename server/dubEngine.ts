@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "child_process";
 import fs from "fs";
 import path from "path";
+import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import * as googleTTS from "google-tts-api";
@@ -23,15 +24,25 @@ fs.mkdirSync(JOBS_ROOT, { recursive: true });
 // Lazy-initialized Gemini clients so server stays healthy even if key is added later
 let _ai: GoogleGenAI | null = null;
 let _ttsAi: GoogleGenAI | null = null;
+let _cachedApiKey = "";
 
 const PLACEHOLDER_KEYS = new Set(["MY_GEMINI_API_KEY", "replace_with_your_gemini_api_key"]);
 
 function getValidatedApiKey(): string {
+  const envPath = path.resolve(process.cwd(), ".env");
+  if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath, override: true });
+  }
   const apiKey = process.env.GEMINI_API_KEY?.trim() || "";
   if (!apiKey || PLACEHOLDER_KEYS.has(apiKey)) {
     throw new Error(
       "GEMINI_API_KEY is not configured. Set a valid GEMINI_API_KEY in your .env file to transcribe and translate video dialogue."
     );
+  }
+  if (apiKey !== _cachedApiKey) {
+    _cachedApiKey = apiKey;
+    _ai = null;
+    _ttsAi = null;
   }
   return apiKey;
 }
