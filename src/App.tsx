@@ -13,7 +13,6 @@ import {
   FileText,
   SlidersHorizontal,
   Languages,
-  MessageCircle,
 } from "lucide-react";
 import {
   DEFAULT_SETTINGS,
@@ -922,9 +921,8 @@ export default function App() {
           href="https://t.me/kim_san145"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 hover:underline transition-colors align-baseline"
+          className="text-blue-400 hover:text-blue-300 hover:underline transition-colors"
         >
-          <MessageCircle className="w-3.5 h-3.5 inline shrink-0" />
           SAN
         </a>
         )
