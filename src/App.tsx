@@ -166,7 +166,37 @@ export default function App() {
     };
 
     es.onerror = () => {
-      // SSE reconnects or closes cleanly once completed
+      if (es.readyState !== EventSource.CLOSED) {
+        return;
+      }
+      es.close();
+      // Recover state if server restarted or connection closed permanently
+      fetchApiJson<DubJobSnapshot>(`/api/dub/status/${jobId}`, { method: "GET" }, "", 0)
+        .then((snap) => {
+          setJob(snap);
+          if (snap.cues && snap.cues.length > 0) {
+            setCues(snap.cues);
+          }
+          if (snap.stage === "completed") {
+            setPreviewMode("dubbed");
+          } else if (snap.stage === "error" && snap.error) {
+            setErrorBanner(snap.error);
+          }
+        })
+        .catch(() => {
+          setJob((prev) =>
+            prev && prev.jobId === jobId
+              ? {
+                  ...prev,
+                  stage: "error",
+                  error: "Connection to server was lost. Please try again.",
+                  message: "Connection to server was lost. Please try again.",
+                  messageKm: "ការតភ្ជាប់ទៅកាន់ម៉ាស៊ីនមេត្រូវបានផ្តាច់។ សូមព្យាយាមម្តងទៀត។",
+                }
+              : prev
+          );
+          setErrorBanner("Connection to server was lost. Please try again.");
+        });
     };
   };
 
@@ -245,7 +275,7 @@ export default function App() {
   };
 
   const handleStart = async () => {
-    if (!videoMeta || isRunning) return;
+    if (!videoMeta || uploading || isRunning) return;
     setErrorBanner(null);
     setHasTimingEdits(false);
     setPreviewMode("original");
@@ -269,9 +299,10 @@ export default function App() {
 
   const handleStop = async () => {
     if (!job?.jobId) return;
+    const targetJobId = job.jobId;
     try {
       const data = await fetchApiJson<{ snapshot?: DubJobSnapshot }>(
-        `/api/dub/stop/${job.jobId}`,
+        `/api/dub/stop/${targetJobId}`,
         { method: "POST" },
         "Failed to stop job.",
         0
@@ -282,11 +313,21 @@ export default function App() {
       sseRef.current?.close();
     } catch {
       sseRef.current?.close();
+      setJob((prev) =>
+        prev && prev.jobId === targetJobId
+          ? {
+              ...prev,
+              stage: "stopped",
+              message: "Dubbing stopped.",
+              messageKm: "ដំណើរការត្រូវបានបញ្ឈប់។",
+            }
+          : prev
+      );
     }
   };
 
   const handleApplyRemix = async () => {
-    if (!videoMeta || cues.length === 0 || isRunning) return;
+    if (!videoMeta || cues.length === 0 || uploading || isRunning) return;
     setErrorBanner(null);
     setHasTimingEdits(false);
 
@@ -312,7 +353,7 @@ export default function App() {
   };
 
   const handleApplyAudioMix = async () => {
-    if (!videoMeta || cues.length === 0 || isRunning) return;
+    if (!videoMeta || cues.length === 0 || uploading || isRunning) return;
     setErrorBanner(null);
 
     try {
@@ -961,14 +1002,14 @@ export default function App() {
         onApplyLanguage={handleApplyBatchLanguage}
       />
 
-      {/* Floating Live Chat Button */}
+      {/* Floating Live Chat Icon */}
       <a
         href="https://t.me/kim_san145"
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Live Chat on Telegram"
         title="Live Chat"
-        className="fixed bottom-5 right-5 z-40 group flex items-center gap-2 rounded-full bg-blue-600 hover:bg-blue-500 text-white px-4 py-3 shadow-lg shadow-blue-950/50 border border-blue-400/30 transition-all hover:scale-105 active:scale-95"
+        className="fixed bottom-5 right-5 z-40 flex items-center justify-center w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-950/50 border border-blue-400/30 transition-all hover:scale-105 active:scale-95"
       >
         <span className="relative flex items-center justify-center">
           <MessageCircle className="w-5 h-5" />
@@ -977,8 +1018,27 @@ export default function App() {
             <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 border border-blue-600" />
           </span>
         </span>
-        <span className="text-xs font-semibold tracking-wide">Live Chat</span>
       </a>
+
+      {/* Floating Processing Status Popup */}
+      {(isRunning || uploading) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none flex items-center gap-3 px-5 py-3 rounded-xl bg-[#121722]/95 backdrop-blur-md border border-blue-500/50 text-slate-100 shadow-2xl shadow-blue-950/60"
+        >
+          <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
+          <span className="text-sm font-medium tracking-wide whitespace-nowrap">
+            កំពុងដំណើរការ សូមរង់ចាំ...
+          </span>
+          {(isRunning && typeof job?.progress === "number") ||
+          (uploading && uploadProgress !== null) ? (
+            <span className="text-xs font-mono tabular-nums text-blue-300 font-semibold">
+              {isRunning ? `${job?.progress}%` : `${uploadProgress}%`}
+            </span>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

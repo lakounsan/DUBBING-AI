@@ -4,7 +4,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
-import type { ChildProcess } from "child_process";
+import { spawnSync, type ChildProcess } from "child_process";
 import { createServer as createViteServer } from "vite";
 import type {
   DubbingSettings,
@@ -43,6 +43,7 @@ const upload = multer({
 interface VideoRecord {
   meta: VideoMetadata;
   inputPath: string;
+  lastAccessedAt: number;
 }
 
 interface ActiveJob {
@@ -50,10 +51,46 @@ interface ActiveJob {
   controller: AbortController;
   activeProcs: Set<ChildProcess>;
   listeners: Set<Response>;
+  updatedAt: number;
 }
 
 const videos = new Map<string, VideoRecord>();
 const jobs = new Map<string, ActiveJob>();
+
+const RETENTION_MS = Math.max(1, Number(process.env.DUB_RETENTION_HOURS || 6)) * 60 * 60 * 1000;
+const STALE_UPLOAD_MS = 60 * 60 * 1000; // 1 hour
+
+const mediaToolsStatus = {
+  ffmpeg: false,
+  ffprobe: false,
+};
+
+function checkMediaTools() {
+  const probeBin = (bin: string): boolean => {
+    try {
+      const res = spawnSync(bin, ["-version"], { stdio: "ignore", timeout: 5000 });
+      return res.status === 0;
+    } catch {
+      return false;
+    }
+  };
+  mediaToolsStatus.ffmpeg = probeBin("ffmpeg");
+  mediaToolsStatus.ffprobe = probeBin("ffprobe");
+
+  if (mediaToolsStatus.ffmpeg && mediaToolsStatus.ffprobe) {
+    console.log("[startup] FFmpeg and FFprobe detected and ready.");
+  } else {
+    const missing = [
+      !mediaToolsStatus.ffmpeg ? "ffmpeg" : null,
+      !mediaToolsStatus.ffprobe ? "ffprobe" : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    console.warn(
+      `[startup] WARNING: Missing required media tool(s) in PATH: ${missing}. Video import and MP4 rendering will fail until FFmpeg is installed.`
+    );
+  }
+}
 
 function broadcastJob(job: ActiveJob) {
   const payload = `data: ${JSON.stringify(job.snapshot)}\n\n`;
@@ -68,6 +105,7 @@ function broadcastJob(job: ActiveJob) {
 
 function updateJob(job: ActiveJob, patch: Partial<DubJobSnapshot>) {
   job.snapshot = { ...job.snapshot, ...patch };
+  job.updatedAt = Date.now();
   broadcastJob(job);
 }
 
@@ -75,6 +113,38 @@ function registerProc(job: ActiveJob, proc: ChildProcess) {
   job.activeProcs.add(proc);
   proc.on("close", () => job.activeProcs.delete(proc));
   proc.on("error", () => job.activeProcs.delete(proc));
+}
+
+function moveFileSafe(src: string, dest: string) {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EXDEV" || code === "EPERM" || code === "EBUSY") {
+      fs.copyFileSync(src, dest);
+      try {
+        fs.unlinkSync(src);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    } else {
+      throw err;
+    }
+  }
+}
+
+function isJobActive(job: ActiveJob): boolean {
+  const s = job.snapshot.stage;
+  return s === "extract_srt" || s === "translate_srt" || s === "synthesize_tts" || s === "mix_export";
+}
+
+function hasActiveJobForVideo(videoId: string): boolean {
+  for (const job of jobs.values()) {
+    if (job.snapshot.videoId === videoId && isJobActive(job)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // 1. Upload & Analyze Video (single request for small files)
@@ -87,13 +157,20 @@ app.post("/api/dub/upload", upload.single("video"), async (req: Request, res: Re
     const videoId = `vid_${crypto.randomBytes(6).toString("hex")}`;
     const videoDir = ensureVideoDir(videoId);
     const inputPath = path.join(videoDir, "input.mp4");
-    fs.renameSync(req.file.path, inputPath);
+    moveFileSafe(req.file.path, inputPath);
 
     const meta = await probeVideo(inputPath, videoId, req.file.originalname, req.file.size);
-    videos.set(videoId, { meta, inputPath });
+    videos.set(videoId, { meta, inputPath, lastAccessedAt: Date.now() });
 
     return res.json(meta);
   } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch {
+        // ignore cleanup error
+      }
+    }
     console.error("Upload error:", err);
     return res.status(500).json({
       error: err instanceof Error ? err.message : "Failed to inspect uploaded video.",
@@ -104,8 +181,72 @@ app.post("/api/dub/upload", upload.single("video"), async (req: Request, res: Re
 // 1B. Chunked Upload for large video files (avoids Cloud Run / reverse-proxy single-request size limits)
 const pendingChunkUploads = new Map<
   string,
-  { inputPath: string; filename: string; expectedSize: number; receivedBytes: number }
+  {
+    inputPath: string;
+    filename: string;
+    expectedSize: number;
+    receivedBytes: number;
+    receivedChunks: Set<number>;
+    nextChunkIndex: number;
+    createdAt: number;
+  }
 >();
+
+function startCleanupScheduler() {
+  const interval = setInterval(() => {
+    const now = Date.now();
+    let cleanedUploads = 0;
+    let cleanedJobs = 0;
+    let cleanedVideos = 0;
+
+    for (const [videoId, pending] of pendingChunkUploads.entries()) {
+      if (now - pending.createdAt > STALE_UPLOAD_MS) {
+        pendingChunkUploads.delete(videoId);
+        try {
+          fs.rmSync(getVideoDir(videoId), { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        cleanedUploads++;
+      }
+    }
+
+    for (const [jobId, job] of jobs.entries()) {
+      if (!isJobActive(job) && now - job.updatedAt > RETENTION_MS) {
+        for (const res of job.listeners) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+        job.listeners.clear();
+        jobs.delete(jobId);
+        cleanedJobs++;
+      }
+    }
+
+    for (const [videoId, record] of videos.entries()) {
+      if (now - record.lastAccessedAt > RETENTION_MS && !hasActiveJobForVideo(videoId)) {
+        videos.delete(videoId);
+        try {
+          fs.rmSync(getVideoDir(videoId), { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        cleanedVideos++;
+      }
+    }
+
+    if (cleanedUploads + cleanedJobs + cleanedVideos > 0) {
+      console.log(
+        `[cleanup] Removed ${cleanedVideos} expired video(s), ${cleanedJobs} job(s), ${cleanedUploads} stale upload(s).`
+      );
+    }
+  }, 30 * 60 * 1000);
+
+  interval.unref();
+}
 
 app.post("/api/dub/upload/init", (req: Request, res: Response) => {
   try {
@@ -126,6 +267,9 @@ app.post("/api/dub/upload/init", (req: Request, res: Response) => {
       filename: safeName,
       expectedSize: size,
       receivedBytes: 0,
+      receivedChunks: new Set(),
+      nextChunkIndex: 0,
+      createdAt: Date.now(),
     });
 
     return res.json({ videoId });
@@ -164,12 +308,29 @@ app.post(
       if (!buf || buf.length === 0) {
         return res.status(400).json({ error: "Empty video chunk received." });
       }
+
+      const rawIndex = req.query.index;
+      const chunkIndex = rawIndex !== undefined ? Number(rawIndex) : pending.nextChunkIndex;
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+        return res.status(400).json({ error: "Invalid chunk index." });
+      }
+      // Idempotent retry: if this chunk was already written, do not append a duplicate
+      if (pending.receivedChunks.has(chunkIndex)) {
+        return res.json({ ok: true, receivedBytes: pending.receivedBytes, duplicate: true });
+      }
+      if (chunkIndex !== pending.nextChunkIndex) {
+        return res.status(409).json({
+          error: `Out-of-order chunk received (expected ${pending.nextChunkIndex}, got ${chunkIndex}).`,
+        });
+      }
       if (pending.receivedBytes + buf.length > 500 * 1024 * 1024) {
         return res.status(413).json({ error: "Video file exceeds the 500 MB maximum limit." });
       }
 
       fs.appendFileSync(pending.inputPath, buf);
       pending.receivedBytes += buf.length;
+      pending.receivedChunks.add(chunkIndex);
+      pending.nextChunkIndex = chunkIndex + 1;
       return res.json({ ok: true, receivedBytes: pending.receivedBytes });
     } catch (err) {
       console.error("Chunk upload error:", err);
@@ -195,7 +356,7 @@ app.post("/api/dub/upload/complete/:videoId", async (req: Request, res: Response
     }
 
     const meta = await probeVideo(pending.inputPath, videoId, pending.filename, stat.size);
-    videos.set(videoId, { meta, inputPath: pending.inputPath });
+    videos.set(videoId, { meta, inputPath: pending.inputPath, lastAccessedAt: Date.now() });
     return res.json(meta);
   } catch (err) {
     console.error("Chunked upload complete error:", err);
@@ -212,6 +373,10 @@ app.post("/api/dub/start", async (req: Request, res: Response) => {
   if (!record) {
     return res.status(404).json({ error: "Imported video not found. Please upload the video again." });
   }
+  if (hasActiveJobForVideo(videoId)) {
+    return res.status(409).json({ error: "A dubbing job is already running for this video. Stop it first." });
+  }
+  record.lastAccessedAt = Date.now();
 
   const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
   const controller = new AbortController();
@@ -220,6 +385,7 @@ app.post("/api/dub/start", async (req: Request, res: Response) => {
     controller,
     activeProcs: new Set(),
     listeners: new Set(),
+    updatedAt: Date.now(),
     snapshot: {
       jobId,
       videoId,
@@ -444,6 +610,13 @@ app.post("/api/dub/remix", async (req: Request, res: Response) => {
   if (!record) {
     return res.status(404).json({ error: "Video not found." });
   }
+  if (!Array.isArray(cues) || cues.length === 0) {
+    return res.status(400).json({ error: "At least one subtitle cue is required to re-mix." });
+  }
+  if (hasActiveJobForVideo(videoId)) {
+    return res.status(409).json({ error: "A dubbing job is already running for this video. Stop it first." });
+  }
+  record.lastAccessedAt = Date.now();
 
   const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
   const controller = new AbortController();
@@ -452,6 +625,7 @@ app.post("/api/dub/remix", async (req: Request, res: Response) => {
     controller,
     activeProcs: new Set(),
     listeners: new Set(),
+    updatedAt: Date.now(),
     snapshot: {
       jobId,
       videoId,
@@ -575,6 +749,13 @@ app.post("/api/dub/remix-audio", async (req: Request, res: Response) => {
   if (!record) {
     return res.status(404).json({ error: "Video not found." });
   }
+  if (!Array.isArray(cues) || cues.length === 0) {
+    return res.status(400).json({ error: "At least one subtitle cue is required to apply audio mix." });
+  }
+  if (hasActiveJobForVideo(videoId)) {
+    return res.status(409).json({ error: "A dubbing job is already running for this video. Stop it first." });
+  }
+  record.lastAccessedAt = Date.now();
 
   const jobId = `job_${crypto.randomBytes(6).toString("hex")}`;
   const controller = new AbortController();
@@ -583,6 +764,7 @@ app.post("/api/dub/remix-audio", async (req: Request, res: Response) => {
     controller,
     activeProcs: new Set(),
     listeners: new Set(),
+    updatedAt: Date.now(),
     snapshot: {
       jobId,
       videoId,
@@ -692,6 +874,9 @@ app.post("/api/dub/stop/:jobId", (req: Request, res: Response) => {
   if (!job) {
     return res.status(404).json({ error: "Job not found." });
   }
+  if (!isJobActive(job)) {
+    return res.json({ stopped: false, snapshot: job.snapshot });
+  }
   job.controller.abort();
   for (const proc of job.activeProcs) {
     try {
@@ -752,11 +937,32 @@ app.get("/api/dub/media/:videoId/:file", (req: Request, res: Response) => {
   const range = req.headers.range;
 
   if (range) {
-    const parts = range.replace(/bytes=/, "").split("-");
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
-    const chunkSize = end - start + 1;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!match) {
+      res.setHeader("Content-Range", `bytes */${stat.size}`);
+      return res.status(416).send("Invalid Range");
+    }
+    const rawStart = match[1];
+    const rawEnd = match[2];
+    let start: number;
+    let end: number;
 
+    if (rawStart === "" && rawEnd !== "") {
+      // Suffix byte range: bytes=-500
+      const suffixLen = parseInt(rawEnd, 10);
+      start = Math.max(0, stat.size - suffixLen);
+      end = stat.size - 1;
+    } else {
+      start = parseInt(rawStart, 10);
+      end = rawEnd ? Math.min(parseInt(rawEnd, 10), stat.size - 1) : stat.size - 1;
+    }
+
+    if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= stat.size || start > end) {
+      res.setHeader("Content-Range", `bytes */${stat.size}`);
+      return res.status(416).send("Range Not Satisfiable");
+    }
+
+    const chunkSize = end - start + 1;
     res.writeHead(206, {
       "Content-Range": `bytes ${start}-${end}/${stat.size}`,
       "Accept-Ranges": "bytes",
@@ -1007,7 +1213,13 @@ app.post("/api/dub/batch-translate", async (req: Request, res: Response) => {
 
 // Platform health check (Render healthCheckPath).
 app.get("/api/health", (_req: Request, res: Response) => {
-  return res.status(200).json({ status: "ok", service: "aidubber-api", timestamp: new Date().toISOString() });
+  return res.status(200).json({
+    status: "ok",
+    service: "aidubber-api",
+    ffmpeg: mediaToolsStatus.ffmpeg,
+    ffprobe: mediaToolsStatus.ffprobe,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // Guarantee all unknown /api/* routes return JSON instead of HTML
@@ -1033,6 +1245,8 @@ export { app };
 
 async function startServer() {
   const port = Number(process.env.PORT || 3000);
+  checkMediaTools();
+  startCleanupScheduler();
 
   if (process.env.NODE_ENV !== "production" && process.env.SERVE_FRONTEND !== "false") {
     const vite = await createViteServer({

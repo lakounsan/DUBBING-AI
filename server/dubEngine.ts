@@ -24,13 +24,20 @@ fs.mkdirSync(JOBS_ROOT, { recursive: true });
 let _ai: GoogleGenAI | null = null;
 let _ttsAi: GoogleGenAI | null = null;
 
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+const PLACEHOLDER_KEYS = new Set(["MY_GEMINI_API_KEY", "replace_with_your_gemini_api_key"]);
+
+function getValidatedApiKey(): string {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || "";
+  if (!apiKey || PLACEHOLDER_KEYS.has(apiKey)) {
     throw new Error(
-      "GEMINI_API_KEY is not configured in environment secrets. Set GEMINI_API_KEY in Settings > Secrets to transcribe and translate video dialogue."
+      "GEMINI_API_KEY is not configured. Set a valid GEMINI_API_KEY in your .env file to transcribe and translate video dialogue."
     );
   }
+  return apiKey;
+}
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = getValidatedApiKey();
   if (!_ai) {
     _ai = new GoogleGenAI({
       apiKey,
@@ -43,10 +50,7 @@ function getAiClient(): GoogleGenAI {
 }
 
 function getV1BetaAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
-    throw new Error("GEMINI_API_KEY is not configured in environment secrets.");
-  }
+  const apiKey = getValidatedApiKey();
   if (!_ttsAi) {
     _ttsAi = new GoogleGenAI({
       apiKey,
