@@ -507,7 +507,7 @@ export default function App() {
           href="#top"
           className="text-lg font-display font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
         >
-          DubCraft Studio
+          DUBBER STUDIOS
         </a>
 
         {/* Zone 2: 4 concise single-line nav links */}
@@ -958,16 +958,15 @@ export default function App() {
       </main>
 
       <footer className="border-t border-slate-800/80 bg-[#0B0E14] px-6 py-4 text-center text-xs text-slate-400">
-        @ 2027 DeVelopMent bY KIM(
+        @ 2027 DeVelopMent bY{" "}
         <a
           href="https://t.me/kim_san145"
           target="_blank"
           rel="noopener noreferrer"
           className="text-blue-400 hover:text-blue-300 hover:underline transition-colors"
         >
-          SAN
+          KIMSAN
         </a>
-        )
       </footer>
 
       {/* Settings Modal */}
