@@ -915,6 +915,19 @@ export default function App() {
         </div>
       </main>
 
+      <footer className="border-t border-slate-800/80 bg-[#0B0E14] px-6 py-4 text-center text-xs text-slate-400">
+        @ 2027 DeVelopMent bY KIMSAN(
+        <a
+          href="https://t.me/kim_san145"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-blue-400 hover:text-blue-300 hover:underline transition-colors"
+        >
+          t.me/kim_san145
+        </a>
+        )
+      </footer>
+
       {/* Settings Modal */}
       <SettingsModal
         open={settingsOpen}
